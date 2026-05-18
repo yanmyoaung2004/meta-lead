@@ -1,0 +1,14 @@
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  test: {
+    env: {
+      DATABASE_URL: 'postgresql://test:test@localhost:5432/test',
+      REDIS_URL: 'redis://localhost:6379',
+      META_PAGE_ACCESS_TOKEN: 'test',
+      META_APP_SECRET: 'test',
+      META_VERIFY_TOKEN: 'test',
+      NODE_ENV: 'test',
+    },
+  },
+});

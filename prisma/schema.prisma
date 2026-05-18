@@ -1,0 +1,99 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum LeadSource {
+  meta
+  manual
+  website
+}
+
+enum LeadStage {
+  lead
+  contacted
+  qualified
+  converted
+  lost
+}
+
+enum SlaStatus {
+  pending
+  responded
+  breached
+}
+
+model Agent {
+  id                   Int      @id @default(autoincrement())
+  name                 String
+  email                String   @unique
+  phone                String?
+  avatarUrl            String?
+  isActive             Boolean  @default(true)
+  assignedLeadsCount   Int      @default(0)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  leads                Lead[]
+
+  @@map("agents")
+}
+
+model Lead {
+  id              Int       @id @default(autoincrement())
+  source          LeadSource
+  currentStage    LeadStage @default(lead)
+  externalLeadId  String?
+  name            String?
+  phone           String?
+  email           String?
+  isBotMuted      Boolean   @default(false)
+  assignedAgentId Int?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  assignedAgent   Agent?                 @relation(fields: [assignedAgentId], references: [id])
+  slaLogs         LeadSlaLog[]
+  messages        LeadMessage[]
+
+  @@index([externalLeadId])
+  @@index([phone])
+  @@index([assignedAgentId])
+  @@map("leads")
+}
+
+model LeadSlaLog {
+  id                Int       @id @default(autoincrement())
+  leadId            Int
+  assignedAt        DateTime  @default(now())
+  slaDeadline       DateTime
+  firstResponseAt   DateTime?
+  responseTimeSeconds Int?
+  status            SlaStatus @default(pending)
+
+  lead              Lead      @relation(fields: [leadId], references: [id])
+
+  @@index([leadId])
+  @@index([status])
+  @@map("lead_sla_logs")
+}
+
+model LeadMessage {
+  id          Int      @id @default(autoincrement())
+  leadId      Int
+  messageId   String?
+  direction   String   // 'inbound' | 'outbound'
+  contentType String   // 'text' | 'template'
+  content     String
+  sentAt      DateTime @default(now())
+
+  lead        Lead     @relation(fields: [leadId], references: [id])
+
+  @@index([leadId])
+  @@index([messageId])
+  @@map("lead_messages")
+}
