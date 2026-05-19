@@ -28,7 +28,7 @@ export async function listLeads(req: Request, res: Response): Promise<void> {
       where,
       skip,
       take: query.limit,
-      orderBy: { createdAt: 'desc' },
+      orderBy: { createdAt: 'desc' } as any,
       include: { assignedAgent: { select: { id: true, name: true } } },
     }),
     prisma.lead.count({ where }),

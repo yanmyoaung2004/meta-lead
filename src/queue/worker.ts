@@ -1,17 +1,21 @@
 import { getRedis } from "../config/redis";
 import { logger } from "../config/logger";
+import { config } from "../config";
 import { IdempotencyService } from "../services/IdempotencyService";
 import { LeadService } from "../services/LeadService";
-import { MetaLeadAdsService } from "../services/MetaLeadAdsService";
 import { RoundRobinDispatcher } from "../services/RoundRobinDispatcher";
 import { SlaService } from "../services/SlaService";
-import { MetaMessengerClient } from "../services/MetaMessengerClient";
 import { NotificationService } from "../services/NotificationService";
 import { MuterService } from "../services/MuterService";
+import { ProviderRegistry } from "../providers/ProviderRegistry";
+import { generateIdempotencyKey } from "../providers/IdempotencyKeyFactory";
+import type { PlatformType } from "../providers/SocialMediaProvider";
+import type { PlatformWebhookEvent } from "../providers/dto/PlatformWebhookEvent";
+import type { AuthTokenDTO } from "../providers/dto/AuthTokenDTO";
 
 interface QueueEvent {
-  type: "messaging" | "leadgen";
-  payload: Record<string, unknown>;
+  platform: PlatformType;
+  event: PlatformWebhookEvent;
   receivedAt: string;
 }
 
@@ -40,8 +44,8 @@ export async function startWorker(): Promise<void> {
           continue;
         }
 
-        const event: QueueEvent = JSON.parse(raw);
-        await processEvent(event);
+        const parsed: QueueEvent = JSON.parse(raw);
+        await processEvent(parsed.platform, parsed.event);
       } catch (err) {
         logger.error({ err }, "Worker poll error");
         await sleep(POLL_INTERVAL_MS);
@@ -60,65 +64,69 @@ export function stopWorker(): void {
   logger.info("Queue worker stopped");
 }
 
-async function processEvent(event: QueueEvent): Promise<void> {
-  const eventId = getEventId(event);
+async function processEvent(
+  platform: PlatformType,
+  event: PlatformWebhookEvent,
+): Promise<void> {
+  const eventId = generateIdempotencyKey(event);
 
-  // Idempotency check
   const isNew = await IdempotencyService.isNewEvent(eventId);
   if (!isNew) {
-    logger.debug({ eventId, type: event.type }, "Skipping duplicate event");
+    logger.debug({ eventId, kind: event.kind }, "Skipping duplicate event");
     return;
   }
 
   try {
-    if (event.type === "messaging") {
-      await handleMessagingEvent(event.payload);
-    } else if (event.type === "leadgen") {
-      await handleLeadGenEvent(event.payload);
+    switch (event.kind) {
+      case "inbound_message":
+        await handleInboundMessage(platform, event);
+        break;
+      case "lead_form":
+        await handleLeadForm(platform, event);
+        break;
+      case "delivery_receipt":
+        logger.debug({ eventId, platform }, "Delivery receipt ignored");
+        break;
+      case "read_receipt":
+        logger.debug({ eventId, platform }, "Read receipt ignored");
+        break;
+      case "echo":
+        logger.debug({ eventId, platform }, "Echo event ignored");
+        break;
     }
-    logger.info({ eventId, type: event.type }, "Event processed successfully");
+    logger.info({ eventId, kind: event.kind, platform }, "Event processed successfully");
   } catch (err) {
-    logger.error({ err, eventId, type: event.type }, "Event processing failed");
+    logger.error({ err, eventId, kind: event.kind, platform }, "Event processing failed");
     throw err;
   }
 }
 
-function getEventId(event: QueueEvent): string {
-  if (event.type === "messaging") {
-    return (
-      (event.payload as any)?.message?.mid ??
-      (event.payload as any)?.mid ??
-      `${Date.now()}`
-    );
-  }
-  return (event.payload as any)?.leadgen_id ?? `${Date.now()}`;
-}
-
-async function handleMessagingEvent(
-  payload: Record<string, unknown>,
+async function handleInboundMessage(
+  platform: PlatformType,
+  event: PlatformWebhookEvent & { kind: "inbound_message" },
 ): Promise<void> {
-  const senderId = (payload as any).sender?.id;
-  const message = (payload as any).message;
+  const msg = event.message;
+  const senderId = msg.senderId;
 
-  if (!senderId || !message) {
-    logger.warn({ payload }, "Messaging event missing sender or message");
+  if (!senderId || !msg.text) {
+    logger.warn({ platform, msg }, "Inbound message missing sender or content");
     return;
   }
 
-  // Look up by PSID — if not found, create new lead
-  const existing = await LeadService.findByExternalId(senderId);
+  const existing = await LeadService.findByPlatformExternalId(platform, senderId);
   const isNew = !existing;
 
   const leadId =
     existing?.id ??
     (
       await LeadService.createLead({
-        source: "meta",
+        source: platform as any,
+        platform,
         externalLeadId: senderId,
+        platformConversationId: msg.conversationId,
       })
     ).id;
 
-  // For new leads: assign via round-robin and set SLA
   if (isNew) {
     const agentId = await RoundRobinDispatcher.assignLead(leadId);
     if (agentId) {
@@ -130,68 +138,97 @@ async function handleMessagingEvent(
         leadId,
         null,
         null,
-        "meta",
+        platform,
         deadline.toISOString(),
       );
     }
 
-    // Send automated welcome message (only if bot is not muted)
     const isMuted = await MuterService.shouldSuppressAutomation(leadId);
     if (!isMuted) {
-      await MetaMessengerClient.sendWelcomeMessage(senderId);
+      try {
+        const provider = ProviderRegistry.getProvider(platform);
+        const token = getDefaultToken(platform);
+        await provider.sendMessage(senderId, {
+          idempotencyKey: `welcome-${leadId}`,
+          text: 'Hi! Thanks for reaching out to us. An Admissions Officer has been assigned to help you with the diploma fees and will message you shortly.',
+          media: [],
+          messageType: "direct",
+          priority: "standard",
+        }, token);
+      } catch (err) {
+        logger.error({ err, platform, leadId }, "Failed to send welcome message");
+      }
     }
   }
 
-  // Store the inbound message
   await LeadService.addMessage(leadId, {
-    messageId: message.mid ?? "",
-    content: message.text ?? "",
+    messageId: msg.messageId,
+    content: msg.text,
     contentType: "text",
     direction: "inbound",
   });
 }
 
-async function handleLeadGenEvent(
-  payload: Record<string, unknown>,
+async function handleLeadForm(
+  platform: PlatformType,
+  event: PlatformWebhookEvent & { kind: "lead_form" },
 ): Promise<void> {
-  const leadgenId = (payload as any).leadgen_id as string;
+  const form = event.form;
 
-  if (!leadgenId) {
-    logger.warn({ payload }, "Leadgen event missing leadgen_id");
-    return;
+  try {
+    const provider = ProviderRegistry.getProvider(platform);
+    const token = getDefaultToken(platform);
+    const resolvedForm = await provider.fetchLeadFormData(form.leadFormRef, token);
+
+    if (resolvedForm.phoneNumber) {
+      const existing = await LeadService.findByPlatformPhone(platform, resolvedForm.phoneNumber);
+      if (existing) return;
+    }
+
+    const lead = await LeadService.createLead({
+      source: platform as any,
+      platform,
+      name: resolvedForm.fullName ?? undefined,
+      phone: resolvedForm.phoneNumber ?? undefined,
+      email: resolvedForm.email ?? undefined,
+    });
+
+    const agentId = await RoundRobinDispatcher.assignLead(lead.id);
+    if (agentId) {
+      const now = new Date();
+      const deadline = new Date(now.getTime() + 15 * 60_000);
+      await SlaService.logAssignment(lead.id);
+      NotificationService.notifyLeadAssigned(
+        agentId,
+        lead.id,
+        lead.name,
+        lead.phone,
+        platform,
+        deadline.toISOString(),
+      );
+    }
+  } catch (err) {
+    logger.error({ err, platform, leadFormRef: form.leadFormRef }, "Lead form processing failed");
   }
+}
 
-  // Fetch secure data from Graph API
-  const formData = await MetaLeadAdsService.fetchLeadData(leadgenId);
+function getDefaultToken(platform: PlatformType): AuthTokenDTO {
+  const accessToken =
+    platform === "meta"
+      ? config.meta.pageAccessToken
+      : platform === "tiktok"
+        ? config.tiktok.accessToken ?? ""
+        : config.linkedin.accessToken ?? "";
 
-  // Deduplicate by phone
-  if (formData.phoneNumber) {
-    const existing = await LeadService.findByPhone(formData.phoneNumber);
-    if (existing) return; // Lead already exists
-  }
-
-  const lead = await LeadService.createLead({
-    source: "meta",
-    name: formData.fullName,
-    phone: formData.phoneNumber,
-    email: formData.email,
-  });
-
-  // Assign via round-robin and set SLA
-  const agentId = await RoundRobinDispatcher.assignLead(lead.id);
-  if (agentId) {
-    const now = new Date();
-    const deadline = new Date(now.getTime() + 15 * 60_000);
-    await SlaService.logAssignment(lead.id);
-    NotificationService.notifyLeadAssigned(
-      agentId,
-      lead.id,
-      lead.name,
-      lead.phone,
-      "meta",
-      deadline.toISOString(),
-    );
-  }
+  return {
+    accessToken,
+    tokenType: "Bearer",
+    refreshToken: null,
+    expiresAt: null,
+    scopes: [],
+    platformActorId: "",
+    rawResponse: {},
+  };
 }
 
 function sleep(ms: number): Promise<void> {

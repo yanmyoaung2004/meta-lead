@@ -1,16 +1,19 @@
 DATABASE_URL="postgresql://postgres:your_secure_password@localhost:5432/mydb?schema=public"
 docker exec -it local-postgres createdb -U postgres mydb
 
-docker run --name local-postgres -e POSTGRES_PASSWORD=your_secure_password -p 5432:5432 -d postgres:latest
+docker run --name local-postgres -e POSTGRES_PASSWORD=ymanig -p 5432:5432 -d postgres:latest
 docker run -d --name my-redis -p 6379:6379 redis
 
 <!-- db check -->
 
-npx prisma db push
+npx prisma mydb push
 npx prisma generate
 docker exec -it local-postgres psql -U postgres -d mydb -c "\dt" //table check
 
 <!-- development phase data -->
+
+Session Development plan from PROJECT.md
+Continue opencode -s ses_1cb3c5d4dffeVGYazcX5bV9hvF
 
 Session Development plan from PROJECT.md
 Continue opencode -s ses_1cb3c5d4dffeVGYazcX5bV9hvF

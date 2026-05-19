@@ -7,6 +7,10 @@ import { connectRedis } from './config/redis';
 import { logger } from './config/logger';
 import { startWorker } from './queue/worker';
 import { SlaMonitor } from './services/SlaMonitor';
+import { ProviderRegistry } from './providers/ProviderRegistry';
+import { MetaProvider } from './providers/meta/MetaProvider';
+import { TikTokProvider } from './providers/tiktok/TikTokProvider';
+import { LinkedInProvider } from './providers/linkedin/LinkedInProvider';
 
 async function main(): Promise<void> {
   logger.info('Starting STI Admissions Lead System...');
@@ -14,6 +18,19 @@ async function main(): Promise<void> {
   // Connect infrastructure
   await connectDatabase();
   await connectRedis();
+
+  // Register platform providers
+  ProviderRegistry.register(new MetaProvider());
+
+  if (config.tiktok.appId) {
+    ProviderRegistry.register(new TikTokProvider());
+    logger.info('TikTok provider registered');
+  }
+
+  if (config.linkedin.clientId) {
+    ProviderRegistry.register(new LinkedInProvider());
+    logger.info('LinkedIn provider registered');
+  }
 
   // Create HTTP server with Express app
   const app = createApp();

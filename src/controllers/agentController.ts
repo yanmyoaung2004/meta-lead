@@ -36,8 +36,8 @@ export async function getAgentLeads(req: Request, res: Response): Promise<void> 
 
   const leads = await prisma.lead.findMany({
     where: { assignedAgentId: id },
-    orderBy: { createdAt: 'desc' },
-    include: { slaLogs: { orderBy: { assignedAt: 'desc' }, take: 1 } },
+    orderBy: { createdAt: 'desc' } as any,
+    include: { slaLogs: { orderBy: { assignedAt: 'desc' } as any, take: 1 } },
   });
 
   sendSuccess(res, leads);

@@ -1,9 +1,13 @@
 import { prisma } from '../config/database';
 import { logger } from '../config/logger';
+import type { PlatformType } from '../providers/SocialMediaProvider';
 
 export interface CreateLeadParams {
-  source: 'meta' | 'manual' | 'website';
+  source: 'meta' | 'manual' | 'website' | 'tiktok' | 'linkedin';
+  platform?: 'meta' | 'tiktok' | 'linkedin';
   externalLeadId?: string;
+  platformConversationId?: string;
+  socialAccountId?: number;
   name?: string;
   phone?: string;
   email?: string;
@@ -17,17 +21,37 @@ export interface MessagePayload {
 }
 
 export class LeadService {
-  static async findByExternalId(externalLeadId: string) {
+  static async findByPlatformExternalId(platform: PlatformType, externalId: string) {
     return prisma.lead.findFirst({
-      where: { externalLeadId },
-      include: { messages: { orderBy: { sentAt: 'desc' }, take: 10 } },
+      where: { platform, externalLeadId: externalId },
+      include: { messages: { orderBy: { sentAt: 'desc' as any }, take: 10 } },
     });
   }
 
+  static async findByPlatformPhone(platform: PlatformType, phone: string) {
+    return prisma.lead.findFirst({
+      where: { platform, phone },
+      include: { messages: { orderBy: { sentAt: 'desc' as any }, take: 10 } },
+    });
+  }
+
+  /**
+   * @deprecated Use findByPlatformExternalId instead.
+   */
+  static async findByExternalId(externalLeadId: string) {
+    return prisma.lead.findFirst({
+      where: { externalLeadId },
+      include: { messages: { orderBy: { sentAt: 'desc' as any }, take: 10 } },
+    });
+  }
+
+  /**
+   * @deprecated Use findByPlatformPhone instead.
+   */
   static async findByPhone(phone: string) {
     return prisma.lead.findFirst({
       where: { phone },
-      include: { messages: { orderBy: { sentAt: 'desc' }, take: 10 } },
+      include: { messages: { orderBy: { sentAt: 'desc' as any }, take: 10 } },
     });
   }
 
@@ -35,14 +59,17 @@ export class LeadService {
     const lead = await prisma.lead.create({
       data: {
         source: params.source,
+        platform: params.platform ?? 'meta',
         currentStage: 'lead',
         externalLeadId: params.externalLeadId,
+        platformConversationId: params.platformConversationId,
+        socialAccountId: params.socialAccountId,
         name: params.name,
         phone: params.phone,
         email: params.email,
       },
     });
-    logger.info({ leadId: lead.id, source: lead.source }, 'Lead created');
+    logger.info({ leadId: lead.id, source: lead.source, platform: lead.platform }, 'Lead created');
     return lead;
   }
 
@@ -51,8 +78,8 @@ export class LeadService {
       where: { id: leadId },
       include: {
         assignedAgent: true,
-        slaLogs: { orderBy: { assignedAt: 'desc' }, take: 1 },
-        messages: { orderBy: { sentAt: 'desc' }, take: 50 },
+        slaLogs: { orderBy: { assignedAt: 'desc' as any }, take: 1 },
+        messages: { orderBy: { sentAt: 'desc' as any }, take: 50 },
       },
     });
   }

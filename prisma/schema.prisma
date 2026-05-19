@@ -7,10 +7,18 @@ datasource db {
   provider = "postgresql"
 }
 
+enum SocialPlatform {
+  meta
+  tiktok
+  linkedin
+}
+
 enum LeadSource {
   meta
   manual
   website
+  tiktok
+  linkedin
 }
 
 enum LeadStage {
@@ -25,6 +33,28 @@ enum SlaStatus {
   pending
   responded
   breached
+}
+
+model SocialAccount {
+  id                   Int             @id @default(autoincrement())
+  platform             SocialPlatform
+  platformAccountId    String
+  label                String
+  isActive             Boolean         @default(true)
+  authPayload          String
+  metadata             Json            @default("{}")
+  lastTokenRotationAt  DateTime?
+  tokenRotationFailures Int            @default(0)
+  nextRotationAt       DateTime?
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+
+  leads                Lead[]
+
+  @@unique([platform, platformAccountId])
+  @@index([platform, isActive])
+  @@index([nextRotationAt])
+  @@map("social_accounts")
 }
 
 model Agent {
@@ -44,25 +74,31 @@ model Agent {
 }
 
 model Lead {
-  id              Int       @id @default(autoincrement())
-  source          LeadSource
-  currentStage    LeadStage @default(lead)
-  externalLeadId  String?
-  name            String?
-  phone           String?
-  email           String?
-  isBotMuted      Boolean   @default(false)
-  assignedAgentId Int?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  id                     Int            @id @default(autoincrement())
+  source                 LeadSource
+  platform               SocialPlatform @default(meta)
+  currentStage           LeadStage      @default(lead)
+  externalLeadId         String?
+  platformConversationId String?
+  name                   String?
+  phone                  String?
+  email                  String?
+  isBotMuted             Boolean        @default(false)
+  assignedAgentId        Int?
+  socialAccountId        Int?
+  createdAt              DateTime       @default(now())
 
   assignedAgent   Agent?                 @relation(fields: [assignedAgentId], references: [id])
+  socialAccount   SocialAccount?         @relation(fields: [socialAccountId], references: [id])
   slaLogs         LeadSlaLog[]
   messages        LeadMessage[]
+  
+
 
   @@index([externalLeadId])
   @@index([phone])
   @@index([assignedAgentId])
+  @@index([socialAccountId])
   @@map("leads")
 }
 
@@ -86,8 +122,8 @@ model LeadMessage {
   id          Int      @id @default(autoincrement())
   leadId      Int
   messageId   String?
-  direction   String   // 'inbound' | 'outbound'
-  contentType String   // 'text' | 'template'
+  direction   String
+  contentType String
   content     String
   sentAt      DateTime @default(now())
 
